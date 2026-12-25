@@ -1542,7 +1542,7 @@ async function buildMonthPayload(monthStr) {
   if (!targetMonth) {
     return {
       availableMonths: [], month: '', settlementDate: '-', rentPayerUserId, expensePresets,
-      summary: { totalShared: 0, totalElec: 0, totalDays: 0, totalElecDays: 0, totalRent: 0 },
+      summary: { totalShared: 0, totalElec: 0, totalElecKwh: 0, totalDays: 0, totalElecDays: 0, totalRent: 0 },
       expenses: [], settlements: [], activeMembers
     };
   }
@@ -1553,14 +1553,24 @@ async function buildMonthPayload(monthStr) {
       const e = d.data();
       return {
         id: e.id || d.id, month: e.month, date: e.date || '', category: e.category || '一般公費',
-        item: e.item || '', amount: parseNumber(e.amount), paidByUserId: e.paidByUserId || '',
+        item: e.item || '', amount: parseNumber(e.amount),
+        kwh: (e.kwh !== undefined && e.kwh !== null && String(e.kwh).trim() !== '') ? parseNumber(e.kwh) : null,
+        paidByUserId: e.paidByUserId || '',
         paidByName: e.paidByName || '', note: e.note || '', pushed: parseBool(e.pushed), createdById: e.createdById || ''
       };
     })
     .sort((a, b) => b.date.localeCompare(a.date));
 
-  let totalShared = 0, totalElec = 0;
-  expenses.forEach(e => { if (e.category === '電費') totalElec += e.amount; else totalShared += e.amount; });
+  let totalShared = 0, totalElec = 0, totalElecKwh = 0;
+  expenses.forEach(e => {
+    if (e.category === '電費') {
+      totalElec += e.amount;
+      if (e.kwh > 0) totalElecKwh += e.kwh;
+    } else {
+      totalShared += e.amount;
+    }
+  });
+  totalElecKwh = Math.round(totalElecKwh * 100) / 100;
 
   const targetRows = allSettlements.filter(s => s.month === targetMonth);
   let totalDays = 0, totalElecDays = 0, totalRent = 0;
@@ -1591,7 +1601,7 @@ async function buildMonthPayload(monthStr) {
   return {
     availableMonths, month: targetMonth, settlementDate: getSettlementDateStr(targetMonth),
     rentPayerUserId, expensePresets,
-    summary: { totalShared, totalElec, totalDays, totalElecDays, totalRent },
+    summary: { totalShared, totalElec, totalElecKwh, totalDays, totalElecDays, totalRent },
     expenses, settlements, activeMembers
   };
 }
@@ -1685,13 +1695,16 @@ async function createExpenseInternal(user, data) {
   const month = String(data.month || '').trim();
   const date = String(data.date || formatNow('yyyy-MM-dd')).trim();
   const category = data.category === '電費' ? '電費' : '一般公費';
-  const item = String(data.item || '').trim();
+  const item = category === '電費' ? '電費' : String(data.item || '').trim();
   const amount = parseNumber(data.amount);
+  const hasKwh = category === '電費' && data.kwh !== undefined && data.kwh !== null && String(data.kwh).trim() !== '';
+  const kwh = hasKwh ? parseNumber(data.kwh) : null;
   const paidByUserId = String(data.paidByUserId || '').trim();
   const note = String(data.note || '').trim();
   const notifyPush = Boolean(data.notifyPush);
 
   if (!month || !item || amount <= 0) throwApiError('VALIDATION_ERROR', '月份、項目名稱不可為空，且金額必須大於 0');
+  if (kwh !== null && kwh < 0) throwApiError('VALIDATION_ERROR', '計費度數不可為負數');
 
   let paidByName = '';
   if (paidByUserId) {
@@ -1701,29 +1714,31 @@ async function createExpenseInternal(user, data) {
 
   const id = genId('EXP');
   await setDoc(doc(db, COLS.EXPENSES, id), {
-    id, month, date, category, item, amount, paidByUserId, paidByName, note,
+    id, month, date, category, item, amount, kwh, paidByUserId, paidByName, note,
     pushed: notifyPush, createdById: user.userId
   });
 
-  if (data.saveToPresets) await addExpensePreset(item);
+  const didSavePreset = category !== '電費' && Boolean(data.saveToPresets);
+  if (didSavePreset) await addExpensePreset(item);
   await recalculateMonthSettlements(month);
 
   if (notifyPush) {
     await sendOneSignalPush({
       type: 'finance',
       title: '💸 新增' + category + '（' + formatMonthZh(month) + '）',
-      message: item + '：' + amount.toLocaleString() + ' 元' + (paidByName ? '（代墊：' + paidByName + '）' : ''),
+      message: item + '：' + amount.toLocaleString() + ' 元' + (kwh > 0 ? '／' + kwh + ' 度' : '') + (paidByName ? '（代墊：' + paidByName + '）' : ''),
       path: '/finance.html'
     });
   }
 
-  return { id, month, date, category, item, amount, paidByUserId, paidByName, note };
+  return { id, month, date, category, item, amount, kwh, paidByUserId, paidByName, note };
 }
 
 async function handleFinanceAddExpense(user, data) {
   const exp = await createExpenseInternal(user, data);
   const payload = await buildMonthPayload(exp.month);
-  return { _message: data.saveToPresets ? '已新增支出並加入常用選單' : '已新增支出項目', expense: exp, ...payload };
+  const didSavePreset = exp.category !== '電費' && Boolean(data.saveToPresets);
+  return { _message: didSavePreset ? '已新增支出並加入常用選單' : '已新增支出項目', expense: exp, ...payload };
 }
 
 async function handleFinanceUpdateExpense(user, data) {
@@ -1743,11 +1758,20 @@ async function handleFinanceUpdateExpense(user, data) {
   const newMonth = data.month ? String(data.month).trim() : oldMonth;
   const date = data.date ? String(data.date).trim() : target.date;
   const category = data.category ? (data.category === '電費' ? '電費' : '一般公費') : target.category;
-  const item = data.item !== undefined ? String(data.item).trim() : target.item;
+  const item = category === '電費' ? '電費' : (data.item !== undefined ? String(data.item).trim() : target.item);
   const amount = data.amount !== undefined ? parseNumber(data.amount) : parseNumber(target.amount);
+  let kwh = null;
+  if (category === '電費') {
+    if (data.kwh !== undefined) {
+      kwh = (data.kwh !== null && String(data.kwh).trim() !== '') ? parseNumber(data.kwh) : null;
+    } else if (target.kwh !== undefined && target.kwh !== null && String(target.kwh).trim() !== '') {
+      kwh = parseNumber(target.kwh);
+    }
+  }
   const paidByUserId = data.paidByUserId !== undefined ? String(data.paidByUserId).trim() : (target.paidByUserId || '');
   const note = data.note !== undefined ? String(data.note).trim() : (target.note || '');
   if (!item || amount <= 0) throwApiError('VALIDATION_ERROR', '項目名稱不可為空，且金額必須大於 0');
+  if (kwh !== null && kwh < 0) throwApiError('VALIDATION_ERROR', '計費度數不可為負數');
 
   let paidByName = '';
   if (paidByUserId) {
@@ -1755,14 +1779,15 @@ async function handleFinanceUpdateExpense(user, data) {
     paidByName = accSnap.exists() ? (accSnap.data().displayName || '') : (target.paidByName || '');
   }
 
-  await updateDoc(ref, { month: newMonth, date, category, item, amount, paidByUserId, paidByName, note });
-  if (data.saveToPresets) await addExpensePreset(item);
+  await updateDoc(ref, { month: newMonth, date, category, item, amount, kwh, paidByUserId, paidByName, note });
+  const didSavePreset = category !== '電費' && Boolean(data.saveToPresets);
+  if (didSavePreset) await addExpensePreset(item);
 
   await recalculateMonthSettlements(oldMonth);
   if (newMonth !== oldMonth) await recalculateMonthSettlements(newMonth);
 
   const payload = await buildMonthPayload(newMonth);
-  return { _message: data.saveToPresets ? '支出已更新並加入常用選單' : '支出項目已更新', ...payload };
+  return { _message: didSavePreset ? '支出已更新並加入常用選單' : '支出項目已更新', ...payload };
 }
 
 async function handleFinanceDeleteExpense(user, data) {

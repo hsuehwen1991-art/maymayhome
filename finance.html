@@ -151,6 +151,7 @@
     <div class="card" style="margin-bottom:0; padding:14px;">
       <div class="stat-label">電費累計</div>
       <div class="stat-value" style="color:var(--warning);" id="sumElec">-</div>
+      <div class="text-muted hidden" style="font-size:0.76rem; margin-top:2px;" id="sumElecKwh"></div>
     </div>
     <div class="card" style="margin-bottom:0; padding:14px;">
       <div class="stat-label">成員對帳進度</div>
@@ -210,19 +211,19 @@
         <div class="grid-2" style="gap:10px;">
           <div class="form-group">
             <label for="expCategory">分攤類型</label>
-            <select id="expCategory" class="form-control">
+            <select id="expCategory" class="form-control" onchange="onExpenseCategoryChange()">
               <option value="一般公費">一般公費（按公費天數分擔）</option>
               <option value="電費">⚡ 電費（按電費天數分擔）</option>
             </select>
           </div>
           <div class="form-group">
             <label for="expAmount">總金額（元）</label>
-            <input id="expAmount" class="form-control" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" required placeholder="請輸入正整數">
+            <input id="expAmount" class="form-control" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1" required placeholder="請輸入正整數" oninput="updateElecUnitPriceHint()">
           </div>
         </div>
 
-        <!-- 項目名稱：動態下拉選單 + 自訂 + 加入／刪除管理 -->
-        <div class="form-group">
+        <!-- 一般公費：項目名稱動態下拉選單 + 自訂 + 加入／刪除管理 -->
+        <div class="form-group" id="expItemGeneralWrap">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
             <label for="expItemSelect" style="margin-bottom:0;">項目名稱</label>
             <button type="button" id="togglePresetMgrBtn" class="btn btn-ghost btn-sm hidden" onclick="togglePresetManager()" style="padding:2px 8px;">⚙️ 管理選單</button>
@@ -243,6 +244,21 @@
             </div>
             <div id="presetChipsBox" class="preset-chips"></div>
           </div>
+        </div>
+
+        <!-- 電費專用：項目名稱鎖死為「電費」＋計費度數 -->
+        <div id="expElecFieldsWrap" class="hidden">
+          <div class="grid-2" style="gap:10px;">
+            <div class="form-group">
+              <label for="expItemLocked">項目名稱（已鎖定）</label>
+              <input id="expItemLocked" class="form-control" type="text" value="電費" readonly tabindex="-1" style="background:var(--bg); color:var(--text-muted); font-weight:700; cursor:not-allowed;">
+            </div>
+            <div class="form-group">
+              <label for="expKwh">計費度數（度）</label>
+              <input id="expKwh" class="form-control" type="number" inputmode="decimal" min="0" step="0.01" placeholder="選填" oninput="updateElecUnitPriceHint()">
+            </div>
+          </div>
+          <div id="elecUnitPriceHint" class="form-hint hidden" style="margin-top:-8px; margin-bottom:12px;"></div>
         </div>
 
         <div class="form-group">
@@ -423,6 +439,15 @@
     document.getElementById('sumRent').textContent = App.formatMoney(sum.totalRent) + ' 元';
     document.getElementById('sumShared').textContent = App.formatMoney(sum.totalShared) + ' 元';
     document.getElementById('sumElec').textContent = App.formatMoney(sum.totalElec) + ' 元';
+    const kwhEl = document.getElementById('sumElecKwh');
+    if (sum.totalElecKwh > 0) {
+      const avg = sum.totalElec > 0 ? `（約 ${(sum.totalElec / sum.totalElecKwh).toFixed(2)} 元/度）` : '';
+      kwhEl.textContent = `共 ${Number(sum.totalElecKwh).toLocaleString('zh-TW')} 度${avg}`;
+      kwhEl.classList.remove('hidden');
+    } else {
+      kwhEl.textContent = '';
+      kwhEl.classList.add('hidden');
+    }
     document.getElementById('sumProgress').textContent = `${paidCount} / ${trackList.length}`;
     document.getElementById('daysTotalHint').textContent = currentMonth
       ? `總公費天數 ${sum.totalDays} 天 ｜ 總電費天數 ${sum.totalElecDays} 天`
@@ -625,7 +650,10 @@
               <tr>
                 <td class="text-muted">${App.escapeHtml(e.date)}</td>
                 <td><span class="badge ${e.category === '電費' ? 'badge-warning' : 'badge-primary'}">${App.escapeHtml(e.category)}</span></td>
-                <td><strong>${App.escapeHtml(e.item)}</strong></td>
+                <td>
+                  <strong>${App.escapeHtml(e.item)}</strong>
+                  ${(e.category === '電費' && e.kwh > 0) ? `<div class="text-muted" style="font-size:0.78rem; margin-top:2px;">⚡ ${Number(e.kwh).toLocaleString('zh-TW')} 度（約 ${(e.amount / e.kwh).toFixed(2)} 元/度）</div>` : ''}
+                </td>
                 <td style="font-weight:700;">${App.formatMoney(e.amount)} 元</td>
                 <td>${App.escapeHtml(e.paidByName || '-')}</td>
                 <td class="text-muted">${App.escapeHtml(e.note || '-')}</td>
@@ -656,6 +684,7 @@
           </div>
           <div class="text-muted" style="font-size:0.84rem; margin-bottom:${canEdit ? '10px' : '0'};">
             日期：${App.escapeHtml(e.date)} ｜ 代墊：<strong>${App.escapeHtml(e.paidByName || '無')}</strong>
+            ${(e.category === '電費' && e.kwh > 0) ? `<br>計費度數：<strong>${Number(e.kwh).toLocaleString('zh-TW')} 度</strong>（約 ${(e.amount / e.kwh).toFixed(2)} 元/度）` : ''}
             ${e.note ? `<br>備註：${App.escapeHtml(e.note)}` : ''}
           </div>
           ${canEdit ? `
@@ -720,8 +749,47 @@
     renderPresetManagerChips();
   }
 
+  function onExpenseCategoryChange() {
+    const isElec = document.getElementById('expCategory').value === '電費';
+    const generalWrap = document.getElementById('expItemGeneralWrap');
+    const elecWrap = document.getElementById('expElecFieldsWrap');
+    const customInput = document.getElementById('expItemCustom');
+
+    generalWrap.classList.toggle('hidden', isElec);
+    elecWrap.classList.toggle('hidden', !isElec);
+
+    if (isElec) {
+      document.getElementById('expItemLocked').value = '電費';
+      customInput.required = false;
+      document.getElementById('presetManagerPanel').classList.add('hidden');
+      document.getElementById('expSavePresetCheck').checked = false;
+    } else {
+      const user = App.getUser();
+      const isAdmin = user && user.role === 'Admin';
+      document.getElementById('togglePresetMgrBtn').classList.toggle('hidden', !isAdmin);
+      onExpenseItemSelectChange();
+    }
+    updateElecUnitPriceHint();
+  }
+
+  function updateElecUnitPriceHint() {
+    const hint = document.getElementById('elecUnitPriceHint');
+    if (!hint) return;
+    const isElec = document.getElementById('expCategory').value === '電費';
+    const amount = Number(document.getElementById('expAmount').value);
+    const kwh = Number(document.getElementById('expKwh').value);
+    if (isElec && amount > 0 && kwh > 0) {
+      hint.textContent = `平均每度電價：約 ${(amount / kwh).toFixed(2)} 元／度（實際帳務仍依成員電費天數分攤）`;
+      hint.classList.remove('hidden');
+    } else {
+      hint.textContent = '';
+      hint.classList.add('hidden');
+    }
+  }
+
   function onExpenseItemSelectChange() {
-    const isCustom = document.getElementById('expItemSelect').value === CUSTOM_ITEM_VALUE;
+    const isElec = document.getElementById('expCategory').value === '電費';
+    const isCustom = !isElec && document.getElementById('expItemSelect').value === CUSTOM_ITEM_VALUE;
     const wrap = document.getElementById('expItemCustomWrap');
     const input = document.getElementById('expItemCustom');
     wrap.classList.toggle('hidden', !isCustom);
@@ -767,7 +835,7 @@
       renderExpenseItemDropdown(keepVal);
       App.toast(`已移除「${targetName}」`, 'success');
     } catch (err) {
-      App.toast('移除失敗（請確認 GAS 後端已更新）：' + err.message, 'error');
+      App.toast('移除失敗：' + err.message, 'error');
     }
   }
 
@@ -810,18 +878,22 @@
       document.getElementById('expDate').value = target.date;
       document.getElementById('expCategory').value = target.category;
       document.getElementById('expAmount').value = target.amount;
+      document.getElementById('expKwh').value = (target.kwh !== null && target.kwh !== undefined && target.kwh > 0) ? target.kwh : '';
       document.getElementById('expPaidBy').value = target.paidByUserId || '';
       document.getElementById('expNote').value = target.note || '';
-      renderExpenseItemDropdown(target.item);
+      renderExpenseItemDropdown(target.category === '電費' && target.item === '電費' ? '' : target.item);
     } else {
       document.getElementById('expenseForm').reset();
       document.getElementById('expMonth').value = currentMonth || App.getCurrentMonthStr();
       document.getElementById('expDate').value = App.getTodayStr();
+      document.getElementById('expCategory').value = '一般公費';
+      document.getElementById('expKwh').value = '';
       document.getElementById('expPaidBy').value = user.userId;
       document.getElementById('expNotifyPush').checked = Boolean(defaults.notifyOnExpense);
       renderExpenseItemDropdown('');
     }
 
+    onExpenseCategoryChange();
     updateExpMonthHint();
     document.getElementById('expenseModal').classList.add('open');
   }
@@ -830,23 +902,32 @@
     e.preventDefault();
     const btn = document.getElementById('expSubmitBtn');
     const id = document.getElementById('expEditId').value;
+    const category = document.getElementById('expCategory').value;
+    const isElec = category === '電費';
     const selVal = document.getElementById('expItemSelect').value;
-    const isCustom = selVal === CUSTOM_ITEM_VALUE;
-    const itemName = isCustom
-      ? document.getElementById('expItemCustom').value.trim()
-      : selVal;
+    const isCustom = !isElec && selVal === CUSTOM_ITEM_VALUE;
+    const itemName = isElec
+      ? '電費'
+      : (isCustom ? document.getElementById('expItemCustom').value.trim() : selVal);
 
     if (!itemName) {
       return App.toast('請輸入支出項目名稱', 'error');
     }
 
-    const saveToPresets = isCustom && document.getElementById('expSavePresetCheck').checked;
+    const kwhRaw = document.getElementById('expKwh').value.trim();
+    const kwh = (isElec && kwhRaw !== '') ? Number(kwhRaw) : null;
+    if (kwh !== null && (isNaN(kwh) || kwh < 0)) {
+      return App.toast('計費度數不可為負數', 'error');
+    }
+
+    const saveToPresets = !isElec && isCustom && document.getElementById('expSavePresetCheck').checked;
     const payload = {
       month: document.getElementById('expMonth').value.trim(),
       date: document.getElementById('expDate').value,
-      category: document.getElementById('expCategory').value,
+      category,
       item: itemName,
       amount: Number(document.getElementById('expAmount').value),
+      kwh,
       paidByUserId: document.getElementById('expPaidBy').value,
       note: document.getElementById('expNote').value.trim(),
       saveToPresets
